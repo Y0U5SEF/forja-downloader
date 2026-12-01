@@ -1,0 +1,21 @@
+# بايثون
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# بيئة التطوير
+.vscode/
+.idea/
+*.swp
+
+# نواتج التشغيل — لا مكان لها في مستودع عام
+# (فيديوهات وترجمات وصور محمي حقوقها، وأثقال تحليل أولية كبيرة)
+test_output/
+analysis/
+
+# ملفات النظام
+Thumbs.db
+desktop.ini
+.DS_Store
