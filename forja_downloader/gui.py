@@ -182,6 +182,29 @@ class ForjaGui:
                 anchor="e", padx=6
             )
 
+        # --- النطاق الزمني (اختياري) --------------------------------- #
+        range_frame = ttk.LabelFrame(
+            outer, text="نطاق زمني (اختياري — اتركه فارغاً للتحميل الكامل)", padding=8
+        )
+        range_frame.pack(fill="x", **pad)
+        range_row = ttk.Frame(range_frame)
+        range_row.pack(fill="x")
+        ttk.Label(range_row, text="من (مم:ثث):").pack(side="right")
+        self.range_from = ttk.Entry(range_row, width=10)
+        self.range_from.pack(side="right", padx=(4, 12))
+        ttk.Label(range_row, text="إلى (مم:ثث):").pack(side="right")
+        self.range_to = ttk.Entry(range_row, width=10)
+        self.range_to.pack(side="right", padx=(4, 12))
+        self.precise_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            range_row, text="قص دقيق (إعادة ترميز، أبطأ)", variable=self.precise_var
+        ).pack(side="right", padx=(0, 12))
+        ttk.Label(
+            range_frame,
+            text="بدون «القص الدقيق» ينطق البدء والنهاية عند حدود مقاطع البث (~8 ثوانٍ) بلا إعادة ترميز.",
+            foreground="#666",
+        ).pack(anchor="e", pady=(4, 0))
+
         # --- مجلد الحفظ --------------------------------------------- #
         out_row = ttk.Frame(outer)
         out_row.pack(fill="x", **pad)
@@ -429,10 +452,32 @@ class ForjaGui:
         languages = tuple(
             code for code, var in self.subtitle_vars.items() if var.get()
         )
+
+        # تحليل النطاق الزمني إن مُلئ
+        from .metadata import parse_time_str
+
+        time_start = time_end = None
+        try:
+            if self.range_from.get().strip():
+                time_start = parse_time_str(self.range_from.get())
+            if self.range_to.get().strip():
+                time_end = parse_time_str(self.range_to.get())
+        except ValueError as error:
+            messagebox.showwarning("نطاق غير صالح", str(error))
+            return
+        if time_start is not None and time_end is not None and time_end <= time_start:
+            messagebox.showwarning(
+                "نطاق غير صالح", "نهاية النطاق يجب أن تكون بعد بدايته."
+            )
+            return
+
         config = JobConfig(
             quality=self._quality_value(),
             subtitle_langs=languages,
             output_dir=Path(self.out_var.get()),
+            time_start=time_start,
+            time_end=time_end,
+            precise_cut=self.precise_var.get(),
         )
         self.stop_flag.clear()
         self._set_busy(True, downloading=True)

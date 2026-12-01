@@ -65,7 +65,10 @@ python main.py
    أو زر **📥 لصق** أو الزر الأيمن داخل الحقل)
 2. اضغط **جلب المعلومات** → تظهر التفاصيل والحلقات
 3. اختر الجودة ولغات الترجمات ومجلد الحفظ
-4. حدد الحلقات (أو الكل) → **بدء التنزيل**
+4. *(اختياري)* في إطار **«نطاق زمني»** أدخل من/إلى (مثل `10:30` إلى `12:00`)
+   لتحميل مقطع محدد فقط بدل العمل كاملاً — وشاور **«قص دقيق»** إن أردت
+   الحدود بالثانية لا عند حدود مقاطع البث (~8 ثوانٍ)
+5. حدد الحلقات (أو الكل) → **بدء التنزيل**
 
 ### سطر الأوامر
 
@@ -78,6 +81,12 @@ python main.py download https://forja.ma/content/Moul-Dactylo --quality 720p
 
 # تنزيل حلقات محددة مع ترجمتين
 python main.py download https://forja.ma/content/biyed-w-khel --episodes 1,2 --subs ar,fr
+
+# تنزيل مقطع محدد فقط: من الدقيقة 10:30 إلى 25:00
+python main.py download https://forja.ma/content/biyed-w-khel --episodes 1 --from 10:30 --to 25:00
+
+# نفس المقطع بحدود دقيقة بالثانية (إعادة ترميز)
+python main.py download https://forja.ma/content/biyed-w-khel --episodes 1 --from 10:30 --to 12:00 --precise
 
 # تنزيل الإعلان الرسمي فقط
 python main.py download https://forja.ma/content/biyed-w-khel --trailer
@@ -149,6 +158,7 @@ Forja/
 ├── tests/
 │   ├── test_gui_smoke.py         اختبار دخاني للواجهة
 │   ├── test_paste.py             اختبار اللصق (بما فيه التخطيط العربي)
+│   ├── test_time_range.py        اختبار النطاق الزمني وقص الترجمات
 │   ├── test_subtitles.py         اختبار مسار الترجمات
 │   ├── test_episode_head.py      اختبار خط أنابيب حلقة كاملة
 │   ├── capture_screenshot.py     أداة توليد لقطة README من جديد
@@ -161,14 +171,20 @@ Forja/
 ```powershell
 python -X utf8 tests\test_gui_smoke.py      # الواجهة
 python -X utf8 tests\test_paste.py          # اللصق بكل طرقه
-python -X utf8 tests\test_subtitles.py     # الترجمات عبر خدمة التوكن
-python -X utf8 tests\test_episode_head.py  # خط أنابيب حلقة كاملة
+python -X utf8 tests\test_time_range.py     # النطاق الزمني (يشمل تنزيلاً حقيقياً)
+python -X utf8 tests\test_subtitles.py       # الترجمات عبر خدمة التوكن
+python -X utf8 tests\test_episode_head.py   # خط أنابيب حلقة كاملة
 ```
 
 ## ميزات إضافية مدمجة
 
+- **نطاق زمني**: حمّل مقطعاً محدداً فقط (`من/إلى`) بدل العمل كاملاً —
+  الوضع السريع ينطق عند حدود مقاطع البث (~8 ثوانٍ) بلا إعادة ترميز،
+  ووضع «قص دقيق» يعطي الحدود بالثانية عبر إعادة ترميز. الترجمات تُقصّ
+  وتُزحزح تلقائياً لتبقى متزامنة مع المقطع.
 - **الاستئناف**: أعد تشغيل التنزيل المقطوع — المقاطع المنزّلة تُتخطى تلقائياً
-  (تُكتب في ملفات `.part` ثم تُنقل ذرياً فلا توجد مقاطع نصف مكتملة).
+  (تُكتب في ملفات `.part` ثم تُنقل ذرياً، وبصمة دفعة تحمي من خلط مقاطع
+  من نطاق أو جودة مختلفة).
 - **تجديد التوكن تلقائياً** قبل انتهاء صلاحيته الزمنية.
 - **إعادة محاولات** على مستوى الطلبات والمقاطع مع تراجع تصاعدي.
 - **تسمية آمنة** لأسماء الملفات العربية على ويندوز.
@@ -216,7 +232,9 @@ website.
 4. Output is organized per show: `Show - S01E01.mp4`, `.ar.vtt`, `.fr.vtt`,
    `info.json` and poster images.
 
-**Features:** resume support, token auto-refresh, retries with backoff,
+**Features:** partial time-range downloads (fast boundary-snapped or exact
+re-encoded cuts, with subtitles automatically trimmed and re-synced), resume
+support with batch fingerprints, token auto-refresh, retries with backoff,
 Arabic keyboard layout–aware paste, safe Arabic filenames, clean cancel.
 
 See [`docs/findings.md`](docs/findings.md) for the full technical analysis

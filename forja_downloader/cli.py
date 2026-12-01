@@ -80,6 +80,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=8, help="عدد التنزيلات المتوازية")
     parser.add_argument("--episodes", default="all", help="'all' أو أرقام حلقات مثل 1,2,5")
     parser.add_argument("--trailer", action="store_true", help="تنزيل الإعلان الرسمي فقط")
+    parser.add_argument(
+        "--from",
+        dest="time_from",
+        default=None,
+        help="بداية نطاق القص (مم:ثث أو سا:مم:ثث) — بدونه يُحمّل العمل كاملاً",
+    )
+    parser.add_argument(
+        "--to",
+        dest="time_to",
+        default=None,
+        help="نهاية نطاق القص (مم:ثث أو سا:مم:ثث) — بدونه يُحمّل حتى النهاية",
+    )
+    parser.add_argument(
+        "--precise",
+        action="store_true",
+        help="قص دقيق عند الحدود المطلوبة (إعادة ترميز، أبطأ)",
+    )
     parser.add_argument("--list-only", action="store_true", help="عرض العناصر دون تنزيل")
     parser.add_argument("--quiet", action="store_true", help="طباعة أقل تفصيلاً")
     return parser
@@ -93,11 +110,30 @@ def main(argv: list | None = None) -> int:
     except Exception:  # noqa: BLE001 - الطرفيات القديمة
         pass
 
+    # تحليل أوقات القص إن وُجدت
+    from .metadata import parse_time_str
+
+    time_start = time_end = None
+    try:
+        if args.time_from:
+            time_start = parse_time_str(args.time_from)
+        if args.time_to:
+            time_end = parse_time_str(args.time_to)
+    except ValueError as error:
+        print(f"خطأ في النطاق الزمني: {error}")
+        return 2
+    if time_start is not None and time_end is not None and time_end <= time_start:
+        print("نهاية النطاق يجب أن تكون بعد بدايته.")
+        return 2
+
     config = JobConfig(
         quality=args.quality,
         subtitle_langs=tuple(s.strip() for s in args.subs.split(",") if s.strip()),
         output_dir=Path(args.out) if args.out else None or JobConfig().output_dir,
         workers=args.workers,
+        time_start=time_start,
+        time_end=time_end,
+        precise_cut=args.precise,
     )
     events = ConsoleEvents(verbose=not args.quiet)
     job = DownloadJob(config, events)

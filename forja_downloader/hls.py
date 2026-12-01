@@ -7,6 +7,8 @@
 - قائمة ترجمة: ملف WebVTT واحد.
 """
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -63,6 +65,14 @@ class SubtitleTrack:
     language: str
     name: str
     uri: str
+
+
+@dataclass
+class Segment:
+    """مقطع بث واحد: رابطه المطلق ومدته المعلنة (EXTINF)."""
+
+    url: str
+    duration: float
 
 
 @dataclass
@@ -133,18 +143,65 @@ def parse_master(text: str, base_url: str) -> MasterPlaylist:
     return master
 
 
-def parse_media_playlist(text: str) -> list:
-    """يعيد أسماء/روابط المقاطع من قائمة وسائط (ترفض البث المشفّر بوضوح)."""
+def parse_media_playlist(text: str, base_url: str = "") -> list:
+    """يحلل قائمة وسائط ويعيد مقاطعها كعناصر Segment (روابط مطلقة).
+
+    يرفض البث المشفّر برسالة واضحة.
+    """
     segments = []
+    duration = 0.0
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("#EXT-X-KEY"):
             raise HlsError(
                 "هذا البث مشفّر (EXT-X-KEY) والأداة لا تدعم البث المشفّر."
             )
-        if line and not line.startswith("#"):
-            segments.append(line)
+        if line.startswith("#EXTINF:"):
+            try:
+                duration = float(line.split(":", 1)[1].split(",", 1)[0])
+            except ValueError:
+                duration = 0.0
+        elif line and not line.startswith("#"):
+            segments.append(
+                Segment(url=urljoin(base_url, line), duration=duration)
+            )
+            duration = 0.0
     return segments
+
+
+def select_window(segments: list, start=None, end=None) -> tuple:
+    """يختار المقاطع التي تغطي نافذة زمنية [start, end] بالثواني.
+
+    يعيد (المقاطع المختارة، البدء الفعلي، النهاية الفعلية) —
+    الحدود تنطق لأسفل/لأعلى عند حدود المقاطع (كل ~8 ثوانٍ على هذه المنصة)
+    كي لا يضيع أي جزء من النطاق المطلوب.
+    """
+    total = sum(segment.duration for segment in segments)
+    if start is None and end is None:
+        return segments, 0.0, total
+    start = max(0.0, float(start or 0.0))
+    end = min(total, float(end)) if end is not None else total
+    if start >= total or end <= start:
+        raise HlsError(
+            f"النطاق المطلوب خارج مدة البث (المتاح: 0 → {total:.0f} ثانية)"
+        )
+    chosen = []
+    actual_start = None
+    actual_end = 0.0
+    cursor = 0.0
+    for segment in segments:
+        segment_end = cursor + segment.duration
+        if segment_end > start and cursor < end:  # تغطية كاملة للنافذة
+            chosen.append(segment)
+            if actual_start is None:
+                actual_start = cursor
+            actual_end = segment_end
+        cursor = segment_end
+    return chosen, actual_start, actual_end
+
+
+def total_duration(segments: list) -> float:
+    return sum(segment.duration for segment in segments)
 
 
 def pick_variant(master: MasterPlaylist, quality: str | None) -> Variant:
@@ -226,11 +283,34 @@ class SegmentFetcher:
         """ينزّل مجموعة روابط متوازياً بأسماء مرتبة: <prefix>_00000.ext
 
         progress: دالة تُستدعى بعد كل اكتمال بالشكل progress(done, total).
-        يعيد عدد الملفات المنزّلة فعلياً (الباقي كان موجوداً من جلسة سابقة).
+        يعيد عدد الملفات الموجودة النهائية (المُنزّلة الآن + المستأنفة).
+
+        حماية الاستئناف: تُحفظ بصمة لقائمة الروابط (manifest)؛ إن تغيّرت
+        القائمة (نطاق زمني أو جودة مختلفان) تُمسح الملفات القديمة لتفادي
+        خلط مقاطع من دفعة سابقة باسم ملف مطابق.
         """
         if not urls:
             return 0
         dest_dir.mkdir(parents=True, exist_ok=True)
+
+        fingerprint = hashlib.md5("\n".join(urls).encode("utf-8")).hexdigest()
+        manifest = dest_dir / f"manifest_{prefix}.json"
+        try:
+            stored = (
+                json.loads(manifest.read_text(encoding="utf-8"))
+                if manifest.exists()
+                else {}
+            )
+        except (OSError, ValueError):
+            stored = {}
+        if stored.get("fingerprint") != fingerprint:
+            for stale in dest_dir.glob(f"{prefix}_*"):
+                if stale.is_file():
+                    stale.unlink()
+        manifest.write_text(
+            json.dumps({"fingerprint": fingerprint}), encoding="utf-8"
+        )
+
         jobs = []
         for index, url in enumerate(urls):
             extension = os.path.splitext(url.split("?", 1)[0])[1] or ".ts"

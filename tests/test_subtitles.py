@@ -40,7 +40,7 @@ for track in master.subtitles:
     if track.language not in ("ar", "fr"):
         continue
     entries = job._segments(track.uri)
-    vtt_url = entries[0]
+    vtt_url = entries[0].url
     out = out_dir / f"الحلقة1.{track.language}.vtt"
     job.fetcher.download_file(vtt_url, out)
     text = out.read_text(encoding="utf-8", errors="replace")

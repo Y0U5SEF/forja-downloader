@@ -43,3 +43,31 @@ def mux_to_mp4(video_ts, audio_ts, out_mp4) -> None:
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"فشل الدمج عبر ffmpeg:\n{result.stderr[:500]}")
+
+
+def cut_precise(clip_mp4, out_mp4, offset: float, duration: float) -> None:
+    """قص دقيق لمقطع MP4 عند ثانية معينة — يتطلب إعادة ترميز.
+
+    القص عند حدود مقاطع HLS (كل ~8 ثوانٍ) لا يحتاج هذه الدالة؛ نستدعيها فقط
+    حين يطلب المستخدم حدوداً أدق من شبكة المقاطع.
+    """
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError(
+            "ffmpeg غير متوفر على هذا الجهاز.\n"
+            "الحل الأسرع:  pip install imageio-ffmpeg\n"
+            "أو ثبّته رسمياً:  winget install Gyan.FFmpeg"
+        )
+    command = [
+        ffmpeg, "-y", "-loglevel", "error",
+        "-ss", f"{max(0.0, offset):.3f}",
+        "-i", str(clip_mp4),
+        "-t", f"{max(0.5, duration):.3f}",
+        # إعادة ترميز سريعة نسبياً — القص الدقيق يستحيل بلا إعادة ترميز
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+        "-c:a", "aac", "-b:a", "128k",
+        str(out_mp4),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"فشل القص الدقيق عبر ffmpeg:\n{result.stderr[:500]}")

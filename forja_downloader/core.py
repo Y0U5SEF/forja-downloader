@@ -8,7 +8,6 @@
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urljoin
 
 from .api import ForjaClient, extract_slug
 from .config import DEFAULT_WORKERS, SITE_URL
@@ -21,9 +20,17 @@ from .hls import (
     parse_master,
     parse_media_playlist,
     pick_variant,
+    select_window,
 )
-from .metadata import build_info, download_image, sanitize_filename, save_info_json
-from .mux import mux_to_mp4
+from .metadata import (
+    build_info,
+    download_image,
+    format_hms,
+    sanitize_filename,
+    save_info_json,
+    trim_vtt,
+)
+from .mux import cut_precise, mux_to_mp4
 from .tokenizer import TokenManager
 
 
@@ -41,6 +48,10 @@ class JobConfig:
     output_dir: Path = Path.home() / "Downloads" / "Forja"
     workers: int = DEFAULT_WORKERS
     save_images: bool = True
+    # النطاق الزمني بالثواني (None = تحميل كامل) — انظر select_window
+    time_start: float | None = None
+    time_end: float | None = None
+    precise_cut: bool = False  # قص دقيق بإعادة ترميز (أبطأ) بدل حدود المقاطع
 
 
 @dataclass
@@ -233,13 +244,38 @@ class DownloadJob:
 
         folder, stem = self._target_paths(item)
         parts_dir = folder / ".parts"
+        if self._has_time_range():
+            stem += self._range_suffix()
         final_mp4 = folder / f"{stem}.mp4"
 
-        # ---- 1) قوائم الوسائط (المقاطع تُذكر بأسماء نسبية فنطلقها) --- #
+        # ---- 1) قوائم الوسائط + نافذة القص إن طُلبت ---------------- #
         video_segments = self._segments(variant.uri)
         audio_segments = []
         if master.audios:
             audio_segments = self._segments(master.audios[0].uri)
+
+        actual_start = 0.0
+        actual_end = None
+        if self._has_time_range():
+            video_segments, actual_start, actual_end = select_window(
+                video_segments, self.config.time_start, self.config.time_end
+            )
+            if audio_segments:
+                audio_segments, _, _ = select_window(
+                    audio_segments, self.config.time_start, self.config.time_end
+                )
+            self.events.on_log(
+                f"نطاق القص: من {format_hms(self.config.time_start or 0.0)}"
+                + (
+                    f" إلى {format_hms(self.config.time_end)}"
+                    if self.config.time_end is not None
+                    else " حتى النهاية"
+                )
+                + f" — ينطق البدء فعلياً عند {format_hms(actual_start)} "
+                "(حدود مقاطع البث كل ~8 ثوانٍ)"
+                + (" مع قص دقيق لاحقاً" if self.config.precise_cut else "")
+            )
+
         wanted_subs = [
             track
             for track in master.subtitles
@@ -251,6 +287,20 @@ class DownloadJob:
             f"{', '.join(t.language for t in wanted_subs) or 'لا شيء'}"
         )
 
+        # نافذة الترجمة وإزاحتها بحسب وضع القص
+        subtitle_window = None
+        subtitle_shift = 0.0
+        if self._has_time_range():
+            req_start = self.config.time_start or 0.0
+            req_end = (
+                self.config.time_end
+                if self.config.time_end is not None
+                else actual_end
+            )
+            subtitle_window = (req_start, req_end)
+            # في الوضع الدقيق يبدأ الملف النهائي عند البداية المطلوبة نفسها
+            subtitle_shift = req_start if self.config.precise_cut else actual_start
+
         # ---- 2) تنزيل متوازٍ مع تقدم موحد --------------------------- #
         total = len(video_segments) + len(audio_segments) + len(wanted_subs)
         offset = {"value": 0}
@@ -260,18 +310,28 @@ class DownloadJob:
 
         try:
             self.fetcher.download_batch(
-                video_segments, parts_dir, "video", stop=stop, progress=report
+                [segment.url for segment in video_segments],
+                parts_dir,
+                "video",
+                stop=stop,
+                progress=report,
             )
             offset["value"] += len(video_segments)
             if audio_segments:
                 self.fetcher.download_batch(
-                    audio_segments, parts_dir, "audio", stop=stop, progress=report
+                    [segment.url for segment in audio_segments],
+                    parts_dir,
+                    "audio",
+                    stop=stop,
+                    progress=report,
                 )
                 offset["value"] += len(audio_segments)
             for track in wanted_subs:
                 if stop is not None and stop.is_set():
                     raise DownloadCancelled()
-                self._download_subtitle(track, parts_dir, folder, stem)
+                self._download_subtitle(
+                    track, folder, stem, subtitle_window, subtitle_shift
+                )
                 offset["value"] += 1
                 self.events.on_progress(item, offset["value"], total)
         except DownloadCancelled:
@@ -284,11 +344,43 @@ class DownloadJob:
         audio_ts = None
         if audio_segments:
             audio_ts = concat_ts_files(parts_dir, "audio", parts_dir / "audio.ts")
-        self.events.on_log("جارٍ الدمج في MP4 عبر ffmpeg...")
-        mux_to_mp4(video_ts, audio_ts, final_mp4)
+        if self._has_time_range() and self.config.precise_cut:
+            # ندمج أولاً في ملف مؤقت ثم نقص منه بدقة عبر إعادة الترميز
+            temp_mp4 = parts_dir / "clip_full.mp4"
+            self.events.on_log("الدمج الأولي في MP4 (سيُقص بدقة بعد ذلك)...")
+            mux_to_mp4(video_ts, audio_ts, temp_mp4)
+            req_start = self.config.time_start or 0.0
+            req_end = (
+                self.config.time_end
+                if self.config.time_end is not None
+                else actual_end
+            )
+            self.events.on_log(
+                f"قص دقيق: {format_hms(req_start)} → {format_hms(req_end)} (إعادة ترميز)..."
+            )
+            cut_precise(
+                temp_mp4,
+                final_mp4,
+                offset=req_start - actual_start,
+                duration=req_end - req_start,
+            )
+        else:
+            self.events.on_log("جارٍ الدمج في MP4 عبر ffmpeg...")
+            mux_to_mp4(video_ts, audio_ts, final_mp4)
 
         # ---- 4) البيانات الوصفية والصور ------------------------------ #
         info = build_info(item, variant, stream_url)
+        if self._has_time_range():
+            info["نطاق_القص"] = {
+                "من": format_hms(self.config.time_start or 0.0),
+                "إلى": (
+                    format_hms(self.config.time_end)
+                    if self.config.time_end is not None
+                    else "النهاية"
+                ),
+                "قص_دقيق": self.config.precise_cut,
+                "البدء_الفعلي": format_hms(actual_start),
+            }
         save_info_json(info, folder)
         if self.config.save_images:
             self._save_images(item, folder)
@@ -298,19 +390,45 @@ class DownloadJob:
         return final_mp4
 
     # ------------------------------------------------------------------ #
-    def _segments(self, playlist_url: str) -> list:
-        """يجلب قائمة وسائط ويعيد روابط مقاطعها المطلقة."""
-        text = self.fetcher.fetch_text(playlist_url)
-        return [urljoin(playlist_url, name) for name in parse_media_playlist(text)]
+    def _has_time_range(self) -> bool:
+        return (
+            self.config.time_start is not None or self.config.time_end is not None
+        )
 
-    def _download_subtitle(self, track, parts_dir: Path, folder: Path, stem: str) -> None:
-        """ينزّل ملف ترجمة واحد (قائمة m3u8 تحوي ملف vtt)."""
+    def _range_suffix(self) -> str:
+        """لواحقة اسم الملف تعبّر عن النطاق الزمني (النقط بدل النقاط المحظورة)."""
+        start = format_hms(self.config.time_start or 0.0).replace(":", ".")
+        if self.config.time_end is not None:
+            end = format_hms(self.config.time_end).replace(":", ".")
+            return f" - مقطع {start}-{end}"
+        return f" - مقطع من {start}"
+
+    # ------------------------------------------------------------------ #
+    def _segments(self, playlist_url: str) -> list:
+        """يجلب قائمة وسائط ويعيد مقاطعها (روابط مطلقة + مدد معلنة)."""
+        text = self.fetcher.fetch_text(playlist_url)
+        return parse_media_playlist(text, playlist_url)
+
+    def _download_subtitle(
+        self,
+        track,
+        folder: Path,
+        stem: str,
+        window=None,
+        shift: float = 0.0,
+    ) -> None:
+        """ينزّل ترجمة؛ ومع نطاق زمني يقصّها ويزحزح طوابعها لتطابق المقطع."""
         entries = self._segments(track.uri)
         if not entries:
             raise HlsError(f"قائمة الترجمة {track.language} فارغة.")
-        vtt_url = entries[0]
+        vtt_url = entries[0].url
         dest = folder / f"{stem}.{track.language}.vtt"
-        self.fetcher.download_file(vtt_url, dest)
+        if window is None:
+            self.fetcher.download_file(vtt_url, dest)
+            return
+        text = self.fetcher.fetch_text(vtt_url)
+        trimmed = trim_vtt(text, window[0], window[1], shift)
+        dest.write_text(trimmed, encoding="utf-8")
 
     def _target_paths(self, item: DownloadItem) -> tuple[Path, str]:
         """مجلد الحفظ واسم الملف النهائي بحسب نوع العنصر."""
