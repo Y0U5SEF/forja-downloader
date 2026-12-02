@@ -161,6 +161,7 @@ Forja/
 │   └── gui.py                    الواجهة الرسومية (Tkinter)
 ├── tests/
 │   ├── test_gui_smoke.py         اختبار دخاني للواجهة
+│   ├── test_layout.py            اختبار التخطيط: السجل والتقدم ظاهران دائماً
 │   ├── test_paste.py             اختبار اللصق (بما فيه التخطيط العربي)
 │   ├── test_time_range.py        اختبار النطاق الزمني وقص الترجمات
 │   ├── test_integrity.py         اختبار طبقات السلامة ومزامنة الصوت/الصورة
@@ -177,6 +178,7 @@ Forja/
 
 ```powershell
 python -X utf8 tests\test_gui_smoke.py      # الواجهة
+python -X utf8 tests\test_layout.py         # التخطيط والأحجام
 python -X utf8 tests\test_paste.py          # اللصق بكل طرقه
 python -X utf8 tests\test_time_range.py     # النطاق الزمني (يشمل تنزيلاً حقيقياً)
 python -X utf8 tests\test_integrity.py       # السلامة + مزامنة الصوت/الصورة (تنزيل حقيقي)

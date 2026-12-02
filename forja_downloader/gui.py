@@ -66,8 +66,8 @@ class ForjaGui:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("Forja Downloader — أداة تحميل محتوى منصة فرجة")
-        root.geometry("860x760")
-        root.minsize(720, 620)
+        root.geometry("980x700")
+        root.minsize(820, 560)
 
         self.events_queue: queue.Queue = queue.Queue()
         self.items: list[DownloadItem] = []
@@ -85,39 +85,36 @@ class ForjaGui:
     # ================================================================== #
 
     def _build_ui(self):
-        pad = {"padx": 10, "pady": 4}
-        outer = ttk.Frame(self.root, padding=10)
+        # بنية شبكية من خمسة صفوف، توزيع المساحة فيها محسوم:
+        # 0 شريط علوي | 1 معلومات | 2 المحتوى (يتمدد) | 3 أزرار+تقدم | 4 السجل (يتمدد)
+        outer = ttk.Frame(self.root, padding=(10, 8))
         outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=3)
+        # صف السجل: وزن للتوسع + حد أدنى مضمون كي لا يختفي مهما ضاقت النافذة
+        outer.rowconfigure(4, weight=2, minsize=130)
 
-        title = ttk.Label(
-            outer, text="🎬 Forja Downloader", font=("Segoe UI", 18, "bold")
-        )
-        title.pack(**pad)
+        # --- الصف 0: شريط علوي واحد (عنوان + رابط + لصق + جلب) ------ #
+        topbar = ttk.Frame(outer)
+        topbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        topbar.columnconfigure(1, weight=1)
 
-        hint = ttk.Label(
-            outer,
-            text="الصق رابط عمل من forja.ma (مسلسل، فيلم، مسرحية، وثائقي...)",
-            foreground="#666",
-        )
-        hint.pack(**pad)
-
-        # --- صف الرابط --------------------------------------------- #
-        link_row = ttk.Frame(outer)
-        link_row.pack(fill="x", **pad)
+        title = ttk.Label(topbar, text="🎬 فرجة", font=("Segoe UI", 15, "bold"))
+        title.grid(row=0, column=0, sticky="e", padx=(0, 10))
         self.link_var = tk.StringVar()
-        self.link_entry = ttk.Entry(link_row, textvariable=self.link_var)
-        self.link_entry.pack(side="right", fill="x", expand=True, ipady=4)
+        self.link_entry = ttk.Entry(topbar, textvariable=self.link_var)
+        self.link_entry.grid(row=0, column=1, sticky="ew", ipady=4)
         self.link_entry.bind("<Return>", lambda _e: self.start_fetch())
         # لصق مضمون بكل الطرق: زر صريح + Ctrl+V + Shift+Insert + قائمة الزر الأيمن
         # (اللصق المباشر في Tkinter قد لا يستجيب مع بعض تخطيطات لوحة المفاتيح)
         self.paste_button = ttk.Button(
-            link_row, text="📥 لصق", width=8, command=self._paste_from_clipboard
+            topbar, text="📥 لصق", width=8, command=self._paste_from_clipboard
         )
-        self.paste_button.pack(side="right", padx=(8, 0))
+        self.paste_button.grid(row=0, column=2, padx=(8, 0))
         self.fetch_button = ttk.Button(
-            link_row, text="جلب المعلومات", command=self.start_fetch
+            topbar, text="جلب المعلومات", command=self.start_fetch
         )
-        self.fetch_button.pack(side="right", padx=(8, 0))
+        self.fetch_button.grid(row=0, column=3, padx=(8, 0))
         for sequence in ("<Control-v>", "<Control-V>", "<Shift-Insert>"):
             self.link_entry.bind(sequence, self._paste_from_clipboard)
         self.link_entry.bind("<Button-3>", self._show_context_menu)
@@ -130,150 +127,165 @@ class ForjaGui:
         self.link_entry.bind("<Control-KeyPress>", self._on_ctrl_keypress)
         self.root.bind_all("<Control-KeyPress>", self._on_ctrl_keypress)
 
-        # --- لوحة معلومات العمل ------------------------------------ #
+        # --- الصف 1: معلومات العمل (بوستر + عنوان + وصف بسطرين) ----- #
         info_frame = ttk.LabelFrame(outer, text="معلومات العمل", padding=8)
-        info_frame.pack(fill="x", **pad)
-        self.poster_label = ttk.Label(info_frame, text="(الصورة)", width=18)
-        self.poster_label.pack(side="right", padx=(0, 10))
-        info_text_frame = ttk.Frame(info_frame)
-        info_text_frame.pack(side="right", fill="both", expand=True)
+        info_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        info_frame.columnconfigure(1, weight=1)
+        self.poster_label = ttk.Label(
+            info_frame, text="🖼\nالبوستر", anchor="center", justify="center"
+        )
+        self.poster_label.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(0, 10))
         self.content_title = ttk.Label(
-            info_text_frame, text="—", font=("Segoe UI", 13, "bold"), wraplength=480
+            info_frame, text="—", font=("Segoe UI", 13, "bold")
         )
-        self.content_title.pack(anchor="e")
-        self.content_desc = scrolledtext.ScrolledText(
-            info_text_frame, height=4, font=("Segoe UI", 9), wrap="word"
+        self.content_title.grid(row=0, column=1, sticky="ew")
+        self.content_desc = ttk.Label(
+            info_frame,
+            text="الصق رابط عمل من forja.ma (مسلسل، فيلم، مسرحية، وثائقي...) ثم اضغط «جلب المعلومات».",
+            foreground="#555",
+            justify="right",
         )
-        self.content_desc.pack(fill="x", expand=True)
-        self.content_desc.configure(state="disabled")
+        self.content_desc.grid(row=1, column=1, sticky="ew", pady=(3, 0))
+        # التفاف نص العنوان والوصف حسب العرض الفعلي عند تغيير حجم النافذة
+        for text_label in (self.content_title, self.content_desc):
+            text_label.bind(
+                "<Configure>",
+                lambda event: event.widget.configure(
+                    wraplength=max(200, event.width - 8)
+                ),
+            )
 
-        # --- الإعدادات: الجودة والترجمات ---------------------------- #
-        settings = ttk.LabelFrame(outer, text="الإعدادات", padding=8)
-        settings.pack(fill="x", **pad)
+        # --- الصف 2: المحتوى — العناصر والخيارات جنباً إلى جنب ------- #
+        content = ttk.Frame(outer)
+        content.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+        content.columnconfigure(0, weight=1)   # عمود الخيارات (يسار)
+        content.columnconfigure(1, weight=3)   # عمود العناصر (يمين، أوسع)
 
-        quality_box = ttk.Frame(settings)
-        quality_box.pack(side="right", fill="x", expand=True)
-        ttk.Label(quality_box, text="الجودة:").pack(anchor="e")
+        options = ttk.LabelFrame(content, text="الخيارات", padding=(10, 6))
+        options.grid(row=0, column=0, sticky="nsew")
+        options.columnconfigure(0, weight=1)
+
+        # الجودة في صف واحد مضغوط
+        quality_row = ttk.Frame(options)
+        quality_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(quality_row, text="الجودة:").pack(side="right")
         self.quality_var = tk.StringVar(value="720p")
         quality_menu = ttk.Combobox(
-            quality_box,
+            quality_row,
             textvariable=self.quality_var,
             state="readonly",
             values=[label for label, _ in QUALITY_CHOICES],
-            width=24,
+            width=14,
         )
-        quality_menu.pack(fill="x")
+        quality_menu.pack(side="right", padx=(6, 0))
         quality_menu.current(2)  # 720p
 
-        subs_box = ttk.Frame(settings)
-        subs_box.pack(side="right", fill="x", expand=True)
-        ttk.Label(subs_box, text="لغات الترجمة:").pack(anchor="e")
+        # الترجمات: ثماني لغات في صفين مضغوطين
+        ttk.Label(options, text="لغات الترجمة:").grid(row=1, column=0, sticky="e")
         self.subtitle_vars = {}
-        subs_row = ttk.Frame(subs_box)
-        subs_row.pack(fill="x")
-        for column in (0, 1):
-            column_frame = ttk.Frame(subs_row)
-            column_frame.pack(side="right", expand=True, fill="x")
+        subs_grid = ttk.Frame(options)
+        subs_grid.grid(row=2, column=0, sticky="ew", pady=(2, 6))
+        for column in range(4):
+            subs_grid.columnconfigure(column, weight=1)
         for index, (label, code) in enumerate(SUBTITLE_LABELS):
             var = tk.BooleanVar(value=code in ("ar", "fr"))
             self.subtitle_vars[code] = var
-            parent = subs_row.winfo_children()[index // 4]
-            ttk.Checkbutton(parent, text=label, variable=var).pack(
-                anchor="e", padx=6
+            ttk.Checkbutton(subs_grid, text=label, variable=var).grid(
+                row=index // 4, column=3 - (index % 4), sticky="e", padx=3, pady=1
             )
 
-        # --- النطاق الزمني (اختياري) --------------------------------- #
-        range_frame = ttk.LabelFrame(
-            outer, text="نطاق زمني (اختياري — اتركه فارغاً للتحميل الكامل)", padding=8
-        )
-        range_frame.pack(fill="x", **pad)
-        range_row = ttk.Frame(range_frame)
-        range_row.pack(fill="x")
-        ttk.Label(range_row, text="من (مم:ثث):").pack(side="right")
-        self.range_from = ttk.Entry(range_row, width=10)
-        self.range_from.pack(side="right", padx=(4, 12))
-        ttk.Label(range_row, text="إلى (مم:ثث):").pack(side="right")
-        self.range_to = ttk.Entry(range_row, width=10)
-        self.range_to.pack(side="right", padx=(4, 12))
+        # القص الزمني: عنوان + صف واحد يجمع من/إلى/دقيق
+        ttk.Label(
+            options, text="قص نطاق زمني — اتركه فارغاً للتحميل الكامل:"
+        ).grid(row=3, column=0, sticky="e", pady=(2, 2))
+        range_row = ttk.Frame(options)
+        range_row.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        ttk.Label(range_row, text="من (مم:ثث)").pack(side="right")
+        self.range_from = ttk.Entry(range_row, width=7)
+        self.range_from.pack(side="right", padx=(3, 8))
+        ttk.Label(range_row, text="إلى").pack(side="right")
+        self.range_to = ttk.Entry(range_row, width=7)
+        self.range_to.pack(side="right", padx=(3, 8))
         self.precise_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            range_row, text="قص دقيق (إعادة ترميز، أبطأ)", variable=self.precise_var
-        ).pack(side="right", padx=(0, 12))
-        ttk.Label(
-            range_frame,
-            text="بدون «القص الدقيق» ينطق البدء والنهاية عند حدود مقاطع البث (~8 ثوانٍ) بلا إعادة ترميز.",
-            foreground="#666",
-        ).pack(anchor="e", pady=(4, 0))
+            range_row, text="قص دقيق (إعادة ترميز)", variable=self.precise_var
+        ).pack(side="right")
 
-        # --- مجلد الحفظ --------------------------------------------- #
-        out_row = ttk.Frame(outer)
-        out_row.pack(fill="x", **pad)
-        ttk.Label(out_row, text="مجلد الحفظ:").pack(side="right")
-        self.out_var = tk.StringVar(
-            value=str(Path.home() / "Downloads" / "Forja")
+        # مجلد الحفظ
+        ttk.Label(options, text="مجلد الحفظ:").grid(row=5, column=0, sticky="e")
+        folder_row = ttk.Frame(options)
+        folder_row.grid(row=6, column=0, sticky="ew", pady=(2, 0))
+        folder_row.columnconfigure(0, weight=1)
+        self.out_var = tk.StringVar(value=str(Path.home() / "Downloads" / "Forja"))
+        ttk.Entry(folder_row, textvariable=self.out_var).grid(
+            row=0, column=0, sticky="ew"
         )
-        ttk.Entry(out_row, textvariable=self.out_var).pack(
-            side="right", fill="x", expand=True, padx=8
-        )
-        ttk.Button(out_row, text="تصفح...", command=self.choose_folder).pack(
-            side="right"
-        )
+        ttk.Button(
+            folder_row, text="تصفح...", width=8, command=self.choose_folder
+        ).grid(row=0, column=1, padx=(6, 0))
 
-        # --- قائمة العناصر ----------------------------------------- #
-        items_frame = ttk.LabelFrame(outer, text="العناصر القابلة للتنزيل", padding=8)
-        items_frame.pack(fill="both", expand=True, **pad)
-        self.items_list = tk.Listbox(
-            items_frame, selectmode=tk.EXTENDED, height=8, font=("Segoe UI", 10)
+        # قائمة العناصر في العمود الأيمن الأوسع
+        items_frame = ttk.LabelFrame(
+            content, text="العناصر القابلة للتنزيل", padding=6
         )
-        self.items_list.pack(side="right", fill="both", expand=True)
-        items_scroll = ttk.Scrollbar(items_frame, command=self.items_list.yview)
-        items_scroll.pack(side="left", fill="y")
-        self.items_list.configure(yscrollcommand=items_scroll.set)
+        items_frame.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        items_frame.columnconfigure(0, weight=1)
+        items_frame.rowconfigure(1, weight=1)
 
-        select_row = ttk.Frame(outer)
-        select_row.pack(fill="x", pady=(0, 4))
+        toolbar = ttk.Frame(items_frame)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(
+            toolbar, text="تحديد الكل", width=10, command=self.select_all
+        ).pack(side="right", padx=2)
+        ttk.Button(
+            toolbar, text="إلغاء التحديد", width=11, command=self.select_none
+        ).pack(side="right", padx=2)
         self.trailer_var = tk.BooleanVar(value=False)
         self.trailer_check = ttk.Checkbutton(
-            select_row, text="تضمين الإعلان الرسمي", variable=self.trailer_var
+            toolbar, text="تضمين الإعلان", variable=self.trailer_var
         )
-        self.trailer_check.pack(side="right")
-        ttk.Button(select_row, text="إلغاء التحديد", command=self.select_none).pack(
-            side="right", padx=6
-        )
-        ttk.Button(select_row, text="تحديد الكل", command=self.select_all).pack(
-            side="right"
-        )
+        self.trailer_check.pack(side="left")
 
-        # --- أزرار التشغيل ------------------------------------------ #
+        self.items_list = tk.Listbox(
+            items_frame, selectmode=tk.EXTENDED, height=6, font=("Segoe UI", 10)
+        )
+        self.items_list.grid(row=1, column=0, sticky="nsew")
+        items_scroll = ttk.Scrollbar(items_frame, command=self.items_list.yview)
+        items_scroll.grid(row=1, column=1, sticky="ns")
+        self.items_list.configure(yscrollcommand=items_scroll.set)
+
+        # --- الصف 3: أزرار التشغيل والتقدم في صف واحد --------------- #
         actions = ttk.Frame(outer)
-        actions.pack(fill="x", **pad)
+        actions.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        actions.columnconfigure(2, weight=1)
         self.download_button = ttk.Button(
             actions, text="▶ بدء التنزيل", command=self.start_download
         )
-        self.download_button.pack(side="right", ipadx=14, ipady=3)
+        self.download_button.grid(row=0, column=0, ipadx=10, ipady=2)
         self.stop_button = ttk.Button(
             actions, text="■ إيقاف", command=self.stop_download, state="disabled"
         )
-        self.stop_button.pack(side="right", padx=8, ipadx=10, ipady=3)
-
-        # --- التقدم ------------------------------------------------- #
-        progress_frame = ttk.Frame(outer)
-        progress_frame.pack(fill="x", **pad)
+        self.stop_button.grid(row=0, column=1, padx=6, ipadx=6, ipady=2)
         self.progress_bar = ttk.Progressbar(
-            progress_frame, mode="determinate", maximum=100
+            actions, mode="determinate", maximum=100
         )
-        self.progress_bar.pack(side="right", fill="x", expand=True)
-        self.progress_label = ttk.Label(progress_frame, text="جاهز", width=34)
-        self.progress_label.pack(side="right", padx=(8, 0))
+        self.progress_bar.grid(row=0, column=2, sticky="ew", padx=8)
+        self.progress_label = ttk.Label(actions, text="جاهز", width=36, anchor="e")
+        self.progress_label.grid(row=0, column=3)
 
-        # --- السجل -------------------------------------------------- #
-        log_frame = ttk.LabelFrame(outer, text="السجل", padding=6)
-        log_frame.pack(fill="both", expand=True, **pad)
+        # --- الصف 4: السجل — يتمدد ليملأ كل ما تبقى من النافذة ------- #
+        log_frame = ttk.LabelFrame(outer, text="السجل", padding=4)
+        log_frame.grid(row=4, column=0, sticky="nsew")
+        log_frame.columnconfigure(0, weight=1)
+        log_frame.rowconfigure(0, weight=1)
         self.log_box = scrolledtext.ScrolledText(
-            log_frame, height=8, font=("Consolas", 9), wrap="word"
+            log_frame, height=5, font=("Consolas", 9), wrap="word"
         )
-        self.log_box.pack(fill="both", expand=True)
+        self.log_box.grid(row=0, column=0, sticky="nsew")
         self.log_box.configure(state="disabled")
+
+        # ركّز حقل الرابط فور الفتح ليتمكن المستخدم من اللصق مباشرة
+        self.link_entry.focus_set()
 
     # ================================================================== #
     # مساعدات واجهة
@@ -383,10 +395,11 @@ class ForjaGui:
             or content.get("description_long")
             or "لا يوجد وصف."
         )
-        self.content_desc.configure(state="normal")
-        self.content_desc.delete("1.0", "end")
-        self.content_desc.insert("1.0", description[:1200])
-        self.content_desc.configure(state="disabled")
+        # وصف مضغوط في سطرين بحد أقصى — التفاصيل الكاملة تحفظ في info.json
+        compact = " ".join(str(description).split())
+        if len(compact) > 260:
+            compact = compact[:260].rstrip() + "…"
+        self.content_desc.configure(text=compact)
 
         self.items_list.delete(0, "end")
         for item in items:
@@ -595,8 +608,6 @@ class ForjaGui:
 def main() -> None:
     root = tk.Tk()
     try:  # مظهر أقرب لنظام التشغيل إن توفر
-        from tkinter import ttk as _ttk  # noqa: F401
-
         ttk.Style().theme_use("vista")
     except tk.TclError:
         pass
