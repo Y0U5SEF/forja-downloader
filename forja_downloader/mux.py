@@ -12,6 +12,23 @@ import subprocess
 from .hls import HlsError, segment_file_name
 
 
+def _run_ffmpeg(command: list) -> subprocess.CompletedProcess:
+    """يشغّل ffmpeg ويقرأ مخرجاته بترميز UTF-8 صريح دائماً.
+
+    مخرجات ffmpeg دائماً UTF-8 وتتضمن أسماء الملفات — وبأسماء عربية على
+    ويندوز، تركُ الترميز للافتراضي (cp1252) يفجر UnicodeDecodeError في
+    خيوط القراءة، فيظهر التنزيل «فاشلاً» رغم أن الملف اكتمل فعلاً.
+    errors=replace يضمن ألا يعطل أي بايت شاذ القراءة أبداً.
+    """
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
 def find_ffmpeg() -> str | None:
     """يعيد مسار ffmpeg أو None إن لم يتوفر بأي طريقة."""
     path = shutil.which("ffmpeg")
@@ -43,7 +60,7 @@ def mux_to_mp4(video_ts, audio_ts, out_mp4) -> None:
         command += ["-bsf:a", "aac_adtstoasc"]
     command += [str(out_mp4)]
 
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = _run_ffmpeg(command)
     if result.returncode != 0:
         raise RuntimeError(f"فشل الدمج عبر ffmpeg:\n{result.stderr[:500]}")
 
@@ -53,10 +70,7 @@ def mp4_duration(path) -> float | None:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         return None
-    result = subprocess.run(
-        [ffmpeg, "-hide_banner", "-i", str(path)],
-        capture_output=True, text=True,
-    )
+    result = _run_ffmpeg([ffmpeg, "-hide_banner", "-i", str(path)])
     match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", result.stderr)
     if not match:
         return None
@@ -162,7 +176,7 @@ def mux_local_hls(parts_dir, video_segments, audio_segments, out_mp4, variant=No
         command += ["-map", "0:v:0", "-c", "copy"]
     command += [str(out_mp4)]
 
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = _run_ffmpeg(command)
     if result.returncode != 0:
         raise RuntimeError(f"فشل الدمج عبر ffmpeg:\n{result.stderr[:600]}")
 
@@ -190,6 +204,6 @@ def cut_precise(clip_mp4, out_mp4, offset: float, duration: float) -> None:
         "-c:a", "aac", "-b:a", "128k",
         str(out_mp4),
     ]
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = _run_ffmpeg(command)
     if result.returncode != 0:
         raise RuntimeError(f"فشل القص الدقيق عبر ffmpeg:\n{result.stderr[:500]}")

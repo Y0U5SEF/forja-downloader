@@ -1,6 +1,7 @@
 """الواجهة الرسومية لـ Forja Downloader (Tkinter)."""
 
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
@@ -606,6 +607,12 @@ class ForjaGui:
 
 
 def main() -> None:
+    # طرفية التشغيل بترميز موحد إن فُتحت من كونسول (لا يمس الواجهة نفسها)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001 - قد لا تدعم بعض الطرفيات
+            pass
     root = tk.Tk()
     try:  # مظهر أقرب لنظام التشغيل إن توفر
         ttk.Style().theme_use("vista")

@@ -165,6 +165,7 @@ Forja/
 │   ├── test_paste.py             اختبار اللصق (بما فيه التخطيط العربي)
 │   ├── test_time_range.py        اختبار النطاق الزمني وقص الترجمات
 │   ├── test_integrity.py         اختبار طبقات السلامة ومزامنة الصوت/الصورة
+│   ├── test_subprocess_utf8.py   اختبار ترميز مخرجات ffmpeg تحت أسماء عربية (شغّله بلا -X utf8)
 │   ├── test_subtitles.py         اختبار مسار الترجمات
 │   ├── test_episode_head.py      اختبار خط أنابيب حلقة كاملة
 │   ├── capture_screenshot.py     أداة توليد لقطة README من جديد
@@ -180,6 +181,7 @@ Forja/
 python -X utf8 tests\test_gui_smoke.py      # الواجهة
 python -X utf8 tests\test_layout.py         # التخطيط والأحجام
 python -X utf8 tests\test_paste.py          # اللصق بكل طرقه
+python tests\test_subprocess_utf8.py        # ترميز ffmpeg تحت أسماء عربية — بلا -X utf8 عمداً!
 python -X utf8 tests\test_time_range.py     # النطاق الزمني (يشمل تنزيلاً حقيقياً)
 python -X utf8 tests\test_integrity.py       # السلامة + مزامنة الصوت/الصورة (تنزيل حقيقي)
 python -X utf8 tests\test_subtitles.py       # الترجمات عبر خدمة التوكن
