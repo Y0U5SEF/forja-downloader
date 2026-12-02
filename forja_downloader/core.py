@@ -16,11 +16,11 @@ from .hls import (
     HlsError,
     MasterPlaylist,
     SegmentFetcher,
-    concat_ts_files,
     parse_master,
     parse_media_playlist,
     pick_variant,
     select_window,
+    total_duration,
 )
 from .metadata import (
     build_info,
@@ -30,7 +30,7 @@ from .metadata import (
     save_info_json,
     trim_vtt,
 )
-from .mux import cut_precise, mux_to_mp4
+from .mux import cut_precise, mp4_duration, mux_local_hls
 from .tokenizer import TokenManager
 
 
@@ -97,7 +97,7 @@ class DownloadItem:
 
     def describe(self) -> str:
         """عنوان مختصر للعرض في الواجهة وسطر الأوامر."""
-        if self.kind == "episode" and self.season is not None:
+        if self.season is not None and self.episode is not None:
             return f"S{self.season:02d}E{self.episode:02d} — {self.title}"
         if self.kind == "trailer":
             return f"الإعلان الرسمي — {self.parent_title}"
@@ -162,8 +162,15 @@ class DownloadJob:
         if root.get("type") == "playlist":
             self._collect_episodes(root, parent=root, season_hint=None, items=items)
         else:
+            # عمل مفرد: لكن إن حمل بياناته ترقيم موسم/حلقة نستعمله في التسمية
             items.append(
-                DownloadItem(kind="movie", content=root, parent=None)
+                DownloadItem(
+                    kind="movie",
+                    content=root,
+                    parent=None,
+                    season=self._int_metadata(root, "season_number"),
+                    episode=self._int_metadata(root, "episode_number"),
+                )
             )
         return items
 
@@ -178,7 +185,13 @@ class DownloadJob:
                 )
                 self._collect_episodes(child, parent, season_number, items)
             elif child.get("type") == "video":
-                season = season_hint or self._int_metadata(child, "season_number") or 1
+                # تسمية المواسم/الحلقات: نصدّق بيانات المنصة أولاً (كما تعرضها
+                # هي نفسها)، ثم ترتيب الشجرة كاحتياط
+                season = (
+                    self._int_metadata(child, "season_number")
+                    or season_hint
+                    or 1
+                )
                 episode = (
                     self._int_metadata(child, "episode_number")
                     or position
@@ -248,21 +261,46 @@ class DownloadJob:
             stem += self._range_suffix()
         final_mp4 = folder / f"{stem}.mp4"
 
-        # ---- 1) قوائم الوسائط + نافذة القص إن طُلبت ---------------- #
-        video_segments = self._segments(variant.uri)
+        # ---- 1) قوائم الوسائط (+ تحقق اكتمالها) ثم نافذة القص ---- #
+        require_end = not bool((item.content or {}).get("is_live"))
+        fetch_error = None
+        video_segments = []
         audio_segments = []
-        if master.audios:
-            audio_segments = self._segments(master.audios[0].uri)
+        for attempt in range(3):
+            try:
+                video_segments = self._segments(
+                    variant.uri, require_end=require_end
+                )
+                audio_segments = []
+                if master.audios:
+                    audio_segments = self._segments(
+                        master.audios[0].uri, require_end=require_end
+                    )
+                self._check_playlist_lengths(item, video_segments, audio_segments)
+                fetch_error = None
+                break
+            except HlsError as error:
+                fetch_error = error
+                self.events.on_log(
+                    f"تحذير: {error} (محاولة {attempt + 1}/3) — إعادة جلب القوائم..."
+                )
+        if fetch_error is not None:
+            raise fetch_error
 
+        # ---- 1.5) نافذة القص: مسار الصوت يتبع نافذة الفيديو نفسها -- #
         actual_start = 0.0
-        actual_end = None
+        actual_end = total_duration(video_segments)
+        audio_start = 0.0
+        audio_end = total_duration(audio_segments) if audio_segments else None
         if self._has_time_range():
             video_segments, actual_start, actual_end = select_window(
                 video_segments, self.config.time_start, self.config.time_end
             )
             if audio_segments:
-                audio_segments, _, _ = select_window(
-                    audio_segments, self.config.time_start, self.config.time_end
+                # نافذة مطلقة واحدة للمسارين — سرّ المزامنة الصحيحة:
+                # المحاذاة النهائية بالطوابع المطلقة لا بإعادة تموضع كل مسار
+                audio_segments, audio_start, audio_end = select_window(
+                    audio_segments, actual_start, actual_end
                 )
             self.events.on_log(
                 f"نطاق القص: من {format_hms(self.config.time_start or 0.0)}"
@@ -271,10 +309,16 @@ class DownloadJob:
                     if self.config.time_end is not None
                     else " حتى النهاية"
                 )
-                + f" — ينطق البدء فعلياً عند {format_hms(actual_start)} "
-                "(حدود مقاطع البث كل ~8 ثوانٍ)"
+                + f" — النافذة الفعلية [{format_hms(actual_start)} → "
+                f"{format_hms(actual_end)}] على شبكة المقاطع"
                 + (" مع قص دقيق لاحقاً" if self.config.precise_cut else "")
             )
+        clip_zero = min(
+            value for value in (actual_start, audio_start) if value is not None
+        )
+        clip_end = max(
+            value for value in (actual_end, audio_end) if value is not None
+        )
 
         wanted_subs = [
             track
@@ -291,15 +335,13 @@ class DownloadJob:
         subtitle_window = None
         subtitle_shift = 0.0
         if self._has_time_range():
-            req_start = self.config.time_start or 0.0
-            req_end = (
-                self.config.time_end
-                if self.config.time_end is not None
-                else actual_end
+            # الترجمة تغطي المقطع كاملاً وتزحزح لبدايته (أو للحد الدقيق)
+            subtitle_window = (clip_zero, clip_end)
+            subtitle_shift = (
+                (self.config.time_start or 0.0)
+                if self.config.precise_cut
+                else clip_zero
             )
-            subtitle_window = (req_start, req_end)
-            # في الوضع الدقيق يبدأ الملف النهائي عند البداية المطلوبة نفسها
-            subtitle_shift = req_start if self.config.precise_cut else actual_start
 
         # ---- 2) تنزيل متوازٍ مع تقدم موحد --------------------------- #
         total = len(video_segments) + len(audio_segments) + len(wanted_subs)
@@ -339,21 +381,21 @@ class DownloadJob:
         except HlsError:
             raise
 
-        # ---- 3) الدمج والناتج النهائي -------------------------------- #
-        video_ts = concat_ts_files(parts_dir, "video", parts_dir / "video.ts")
-        audio_ts = None
-        if audio_segments:
-            audio_ts = concat_ts_files(parts_dir, "audio", parts_dir / "audio.ts")
+        # ---- 3) الدمج عبر قوائم محلية — محاذاة بالطوابع المطلقة --- #
+        audio_track = master.audios[0] if master.audios else None
         if self._has_time_range() and self.config.precise_cut:
             # ندمج أولاً في ملف مؤقت ثم نقص منه بدقة عبر إعادة الترميز
             temp_mp4 = parts_dir / "clip_full.mp4"
             self.events.on_log("الدمج الأولي في MP4 (سيُقص بدقة بعد ذلك)...")
-            mux_to_mp4(video_ts, audio_ts, temp_mp4)
+            mux_local_hls(
+                parts_dir, video_segments, audio_segments, temp_mp4,
+                variant=variant, audio_track=audio_track,
+            )
             req_start = self.config.time_start or 0.0
             req_end = (
                 self.config.time_end
                 if self.config.time_end is not None
-                else actual_end
+                else clip_end
             )
             self.events.on_log(
                 f"قص دقيق: {format_hms(req_start)} → {format_hms(req_end)} (إعادة ترميز)..."
@@ -361,12 +403,26 @@ class DownloadJob:
             cut_precise(
                 temp_mp4,
                 final_mp4,
-                offset=req_start - actual_start,
+                offset=req_start - clip_zero,
                 duration=req_end - req_start,
             )
+            expected_duration = req_end - req_start
         else:
             self.events.on_log("جارٍ الدمج في MP4 عبر ffmpeg...")
-            mux_to_mp4(video_ts, audio_ts, final_mp4)
+            mux_local_hls(
+                parts_dir, video_segments, audio_segments, final_mp4,
+                variant=variant, audio_track=audio_track,
+            )
+            if self._has_time_range():
+                expected_duration = clip_end - clip_zero
+            else:
+                expected_duration = max(
+                    total_duration(video_segments),
+                    total_duration(audio_segments) if audio_segments else 0.0,
+                )
+
+        # ---- 3.5) خط الدفاع الأخير: تحقق المدة ---------------------- #
+        self._verify_duration(final_mp4, expected_duration, item)
 
         # ---- 4) البيانات الوصفية والصور ------------------------------ #
         info = build_info(item, variant, stream_url)
@@ -390,6 +446,28 @@ class DownloadJob:
         return final_mp4
 
     # ------------------------------------------------------------------ #
+    def _verify_duration(self, final_mp4: Path, expected: float, item) -> None:
+        """خط الدفاع الأخير: مدة الناتج يجب أن تطابق المصدر.
+
+        أي تبتر أو فساد مهما كان سببه يُكتشف هنا: نحذف الملف التالف
+        ونفشل بصوت عالٍ بدل تسليم المستخدم ملفاً مكسوراً.
+        """
+        if not expected or expected <= 0:
+            return
+        actual = mp4_duration(final_mp4)
+        if actual is None:
+            self.events.on_log("تعذر قياس مدة الناتج — جرّب لاحقاً التحقق يدوياً")
+            return
+        tolerance = max(6.0, expected * 0.01)
+        if abs(actual - expected) > tolerance:
+            final_mp4.unlink(missing_ok=True)
+            raise HlsError(
+                f"فشل تحقق السلامة لـ «{item.describe()}»: مدة الناتج "
+                f"{format_hms(actual)} والمتوقع {format_hms(expected)} — "
+                "حُذف الملف التالف. أعِد التنزيل (سيُستأنف ما نُزّل سابقاً)."
+            )
+        self.events.on_log(f"تحقق السلامة: المدة {format_hms(actual)} ✓")
+
     def _has_time_range(self) -> bool:
         return (
             self.config.time_start is not None or self.config.time_end is not None
@@ -404,10 +482,36 @@ class DownloadJob:
         return f" - مقطع من {start}"
 
     # ------------------------------------------------------------------ #
-    def _segments(self, playlist_url: str) -> list:
+    def _segments(self, playlist_url: str, require_end: bool = False) -> list:
         """يجلب قائمة وسائط ويعيد مقاطعها (روابط مطلقة + مدد معلنة)."""
         text = self.fetcher.fetch_text(playlist_url)
-        return parse_media_playlist(text, playlist_url)
+        return parse_media_playlist(text, playlist_url, require_end=require_end)
+
+    def _check_playlist_lengths(self, item, video_segments, audio_segments) -> None:
+        """يكشف القوائم المبتورة قبل تنزيل مئات المقاطع منها.
+
+        استجابة شبكة مقطوعة قد تعطي قائمة ناقصة «تكتمل» بلا أخطاء، فينتج
+        ملف مبتور بصمت. نقارن مجموع القائمة مع المدة المعلنة من المنصة،
+        ومع قائمة الصوت الأخت، قبل إنفاق دقائق على التنزيل.
+        """
+        video_total = total_duration(video_segments)
+        declared = (item.content or {}).get("duration")
+        try:
+            declared = float(declared) if declared is not None else None
+        except (TypeError, ValueError):
+            declared = None
+        if declared and abs(video_total - declared) > max(30.0, declared * 0.02):
+            raise HlsError(
+                f"مجموع قائمة الفيديو {video_total:.0f} ث لا يطابق المدة "
+                f"المعلنة {declared:.0f} ث — يبدو أن الاستجابة مبتورة"
+            )
+        if audio_segments:
+            audio_total = total_duration(audio_segments)
+            if abs(audio_total - video_total) > max(30.0, video_total * 0.02):
+                raise HlsError(
+                    f"مدة قائمة الصوت {audio_total:.0f} ث تخالف الفيديو "
+                    f"{video_total:.0f} ث — يبدو أن الاستجابة مبتورة"
+                )
 
     def _download_subtitle(
         self,
@@ -433,14 +537,18 @@ class DownloadJob:
     def _target_paths(self, item: DownloadItem) -> tuple[Path, str]:
         """مجلد الحفظ واسم الملف النهائي بحسب نوع العنصر."""
         output = self.config.output_dir
-        if item.kind == "episode":
+        if item.kind in ("episode", "trailer"):
             series = sanitize_filename(item.parent_title)
             folder = output / series
-            stem = f"{series} - S{item.season:02d}E{item.episode:02d}"
-        elif item.kind == "trailer":
-            series = sanitize_filename(item.parent_title)
-            folder = output / series
-            stem = f"{series} - إعلان رسمي"
+            if item.kind == "trailer":
+                stem = f"{series} - إعلان رسمي"
+            else:
+                stem = f"{series} - S{item.season:02d}E{item.episode:02d}"
+        elif item.season is not None and item.episode is not None:
+            # حلقة فُتحت برابطها المباشر (عمل مفرد يحمل ترقيماً)
+            title = sanitize_filename(item.title)
+            folder = output / title
+            stem = f"{title} - S{item.season:02d}E{item.episode:02d}"
         else:
             movie = sanitize_filename(item.title)
             folder = output / movie

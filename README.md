@@ -115,13 +115,17 @@ python main.py download https://forja.ma/content/biyed-w-khel --trailer
 ④ القائمة الرئيسية          4 جودات (1080p…) + مسار صوتي + 8 لغات ترجمات
     │
     ▼
-⑤ التنزيل المتوازي          مقاطع .ts (8 ثوانٍ لكل مقطع) — 8 عمال مع استئناف
-    │                       وإعادة محاولة لكل مقطع
+⑤ التنزيل المتوازي          مقاطع .ts (8-10 ثوانٍ للمقطع) — 8 عمال مع استئناف
+    │                       وفحص بايت مزامنة TS لكل مقطع (0x47)
     ▼
-⑥ الدمج                    ffmpeg: فيديو + صوت → MP4 (نسخ بلا إعادة ترميز)
-    │
+⑥ الدمج                    قوائم m3u8 محلية (فيديو+صوت) ← مدخل ffmpeg واحد
+    │                       بخط زمني مطلق — محاذاة الصوت/الصورة كما يفعل
+    │                       مشغل المنصة، مهما اختلفت شبكتا المقاطع
     ▼
-⑦ الناتج المنظم
+⑦ تحقق السلامة             المدة النهائية تطابق المصدر وإلا يُحذف الملف
+    │                       التالف ويُفشل التنزيل بصوت عالٍ
+    ▼
+⑧ الناتج المنظم
     Downloads/Forja/بيض وكحل/
     ├── بيض وكحل - S01E01.mp4
     ├── بيض وكحل - S01E01.ar.vtt
@@ -159,9 +163,12 @@ Forja/
 │   ├── test_gui_smoke.py         اختبار دخاني للواجهة
 │   ├── test_paste.py             اختبار اللصق (بما فيه التخطيط العربي)
 │   ├── test_time_range.py        اختبار النطاق الزمني وقص الترجمات
+│   ├── test_integrity.py         اختبار طبقات السلامة ومزامنة الصوت/الصورة
 │   ├── test_subtitles.py         اختبار مسار الترجمات
 │   ├── test_episode_head.py      اختبار خط أنابيب حلقة كاملة
 │   ├── capture_screenshot.py     أداة توليد لقطة README من جديد
+│   ├── measure_av2.py            قياس مدد المسارين في أي MP4
+│   ├── detect_gaps.py            كاشف الفجوات الزمنية داخل MP4
 │   └── diag_event_generate.py    توثيق قيد محاكاة المفاتيح في بيئة الاختبار
 └── analysis/                     (محلي، مستثنى من المستودع) أدلة التحليل الخام
 ```
@@ -172,19 +179,26 @@ Forja/
 python -X utf8 tests\test_gui_smoke.py      # الواجهة
 python -X utf8 tests\test_paste.py          # اللصق بكل طرقه
 python -X utf8 tests\test_time_range.py     # النطاق الزمني (يشمل تنزيلاً حقيقياً)
+python -X utf8 tests\test_integrity.py       # السلامة + مزامنة الصوت/الصورة (تنزيل حقيقي)
 python -X utf8 tests\test_subtitles.py       # الترجمات عبر خدمة التوكن
 python -X utf8 tests\test_episode_head.py   # خط أنابيب حلقة كاملة
 ```
 
 ## ميزات إضافية مدمجة
 
+- **مزامنة صوت/صورة مضمونة**: الدمج عبر قائمة رئيسية محلية بخط زمني مطلق واحد
+  (لا كملفين منفصلين) — بعض الأعمال تستخدم شبكات مقاطع مختلفة للمسارين
+  (فيديو 10 ثوانٍ وصوت 8 ثوانٍ) والدمج المنفصل يزحزح الصوت بثوانٍ كاملة.
 - **نطاق زمني**: حمّل مقطعاً محدداً فقط (`من/إلى`) بدل العمل كاملاً —
-  الوضع السريع ينطق عند حدود مقاطع البث (~8 ثوانٍ) بلا إعادة ترميز،
+  الوضع السريع ينطق عند حدود مقاطع البث (~8-10 ثوانٍ) بلا إعادة ترميز،
   ووضع «قص دقيق» يعطي الحدود بالثانية عبر إعادة ترميز. الترجمات تُقصّ
   وتُزحزح تلقائياً لتبقى متزامنة مع المقطع.
+- **تحقق السلامة على أربع طبقات**: فحص بايت مزامنة TS لكل مقطع، بصمة دفعة
+  تحمي الاستئناف من خلط مقاطع مختلفة، تحقق اكتمال القوائم (EXT-X-ENDLIST
+  ومطابقة المدد المعلنة) قبل التنزيل، وتحقق المدة النهائية بعد الدمج —
+  أي فساد يُكتشف ويُحذف بدل تسليم ملف مبتور.
 - **الاستئناف**: أعد تشغيل التنزيل المقطوع — المقاطع المنزّلة تُتخطى تلقائياً
-  (تُكتب في ملفات `.part` ثم تُنقل ذرياً، وبصمة دفعة تحمي من خلط مقاطع
-  من نطاق أو جودة مختلفة).
+  (تُكتب في ملفات `.part` ثم تُنقل ذرياً).
 - **تجديد التوكن تلقائياً** قبل انتهاء صلاحيته الزمنية.
 - **إعادة محاولات** على مستوى الطلبات والمقاطع مع تراجع تصاعدي.
 - **تسمية آمنة** لأسماء الملفات العربية على ويندوز.
@@ -227,9 +241,13 @@ website.
    the tool replicates that handshake.
 3. Streams are HLS (m3u8): 4 qualities, a separate audio track, and VTT
    subtitles in 8 languages. Segments are downloaded in parallel (8 workers,
-   resumable), concatenated, then muxed to MP4 with ffmpeg without
-   re-encoding.
-4. Output is organized per show: `Show - S01E01.mp4`, `.ar.vtt`, `.fr.vtt`,
+   resumable, TS-sync-byte verified), then muxed **through local HLS playlists
+   into a single ffmpeg input** — one absolute timeline guarantees A/V sync
+   even when shows use different segment grids for video (10s) and audio (8s).
+4. Integrity is verified in layers: playlist completeness vs the platform's
+   declared duration, segment-count checks, and a final duration audit that
+   deletes any corrupted output instead of delivering it.
+5. Output is organized per show: `Show - S01E01.mp4`, `.ar.vtt`, `.fr.vtt`,
    `info.json` and poster images.
 
 **Features:** partial time-range downloads (fast boundary-snapped or exact

@@ -51,6 +51,7 @@ class Variant:
     height: int
     bandwidth: int
     uri: str
+    codecs: str = ""  # من سمات CODECS — يحتاجه ffmpeg لدمج مسار الصوت محلياً
 
 
 @dataclass
@@ -113,6 +114,7 @@ def parse_master(text: str, base_url: str) -> MasterPlaylist:
                     height=height,
                     bandwidth=int(attrs.get("BANDWIDTH", 0) or 0),
                     uri=urljoin(base_url, next_line),
+                    codecs=attrs.get("CODECS", ""),
                 )
             )
         elif line.startswith("#EXT-X-MEDIA:"):
@@ -143,11 +145,22 @@ def parse_master(text: str, base_url: str) -> MasterPlaylist:
     return master
 
 
-def parse_media_playlist(text: str, base_url: str = "") -> list:
+def segment_file_name(prefix: str, index: int, url: str) -> str:
+    """اسم ملف المقطع داخل مجلد الأجزاء — مصدر حقيقة موحد للتنزيل والدمج."""
+    extension = os.path.splitext(url.split("?", 1)[0])[1] or ".ts"
+    return f"{prefix}_{index:05d}{extension}"
+
+
+def parse_media_playlist(text: str, base_url: str = "", require_end: bool = False) -> list:
     """يحلل قائمة وسائط ويعيد مقاطعها كعناصر Segment (روابط مطلقة).
 
-    يرفض البث المشفّر برسالة واضحة.
+    يرفض البث المشفّر برسالة واضحة، ومع require_end يرفض القوائم التي لا
+    تنتهي بـ EXT-X-ENDLIST (علامة قائمة VOD مبتورة — استجابة شبكة مقطوعة).
     """
+    if require_end and "#EXT-X-ENDLIST" not in text:
+        raise HlsError(
+            "قائمة الوسائط لا تنتهي بـ EXT-X-ENDLIST — يبدو أن الاستجابة مبتورة"
+        )
     segments = []
     duration = 0.0
     for line in text.splitlines():
@@ -247,7 +260,9 @@ class SegmentFetcher:
     def download_file(self, url: str, dest: Path, stop=None) -> bool:
         """ينزّل ملفاً واحداً. يعيد True إن نُزّل الآن وFalse إن كان موجوداً.
 
-        الكتابة تتم في ملف .part ثم يُ renamed — فلا تفسد الاستعادةُ جزءاً سابقاً.
+        الكتابة تتم في ملف .part ثم يُنقل ذرياً — فلا تفسد الانقطاعاتُ جزءاً.
+        للمقاطع TS: يُتحقق أن الملف يبدأ ببايت المزامنة 0x47، فأي ملف دخيل
+        (صفحة خطأ خُزنت برمز 200 مثلاً) يُرفض فوراً بدل إفساد الدمج.
         """
         if dest.exists() and dest.stat().st_size > 0:
             return False
@@ -267,14 +282,29 @@ class SegmentFetcher:
                             if stop is not None and stop.is_set():
                                 raise DownloadCancelled()
                             handle.write(chunk)
+                self._verify_ts_sync(partial, url, dest)
                 os.replace(partial, dest)
                 return True
             except DownloadCancelled:
                 raise
+            except HlsError:
+                raise  # فساد محتوى — لا معنى لإعادة المحاولة على نفس الاستجابة
             except requests.RequestException as error:
                 last_error = error
                 time.sleep(0.8 * (attempt + 1))
         raise HlsError(f"فشل تنزيل المقطع بعد {SEGMENT_RETRIES} محاولات: {url} ({last_error})")
+
+    @staticmethod
+    def _verify_ts_sync(partial: Path, url: str, dest: Path) -> None:
+        """بايت المزامنة لكل حزمة MPEG-TS هو 0x47 ('G') — شرط صلاحية قاطع."""
+        if partial.suffix != ".ts" and dest.suffix != ".ts":
+            return
+        with open(partial, "rb") as handle:
+            head = handle.read(1)
+        if head != b"\x47":
+            raise HlsError(
+                f"المقطع ليس بث MPEG-TS صالحاً (يبدأ بـ {head!r} بدل 0x47): {url}"
+            )
 
     # ------------------------------------------------------------------ #
     def download_batch(
@@ -313,8 +343,7 @@ class SegmentFetcher:
 
         jobs = []
         for index, url in enumerate(urls):
-            extension = os.path.splitext(url.split("?", 1)[0])[1] or ".ts"
-            jobs.append((url, dest_dir / f"{prefix}_{index:05d}{extension}"))
+            jobs.append((url, dest_dir / segment_file_name(prefix, index, url)))
 
         total = len(jobs)
         errors: list[str] = []
@@ -357,11 +386,20 @@ class SegmentFetcher:
 # --------------------------------------------------------------------------- #
 
 
-def concat_ts_files(dest_dir: Path, prefix: str, out_file: Path) -> Path:
-    """يدمج مقاطع MPEG-TS المرتبة في ملف واحد (الدمج الثنائي ممكن لنفس البث)."""
+def concat_ts_files(dest_dir: Path, prefix: str, out_file: Path, expected_count: int | None = None) -> Path:
+    """يدمج مقاطع MPEG-TS المرتبة في ملف واحد (الدمج الثنائي ممكن لنفس البث).
+
+    مع expected_count: يتحقق أن عدد الملفات يطابق عدد مقاطع القائمة بالضبط —
+    أي نقص أو زيادة يعني فساداً في الحالة المحلية يُوقف قبل إنتاج ملف تالف.
+    """
     files = sorted(dest_dir.glob(f"{prefix}_*.ts"))
     if not files:
         raise HlsError(f"لم يُعثر على مقاطع مدمجة للبادئة {prefix!r} في {dest_dir}")
+    if expected_count is not None and len(files) != expected_count:
+        raise HlsError(
+            f"تحقق العدد فشل للبادئة {prefix!r}: الملفات {len(files)} "
+            f"والمتوقع {expected_count} — الحالة المحلية غير متسقة"
+        )
     out_file.parent.mkdir(parents=True, exist_ok=True)
     with open(out_file, "wb") as out:
         for piece in files:

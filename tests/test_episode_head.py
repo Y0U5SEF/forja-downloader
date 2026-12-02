@@ -31,8 +31,10 @@ episode = items[0]
 print("عنصر الاختبار:", episode.describe())
 
 # قصّ قائمة المقاطع إلى أول 12 لكل مسار (لا ننزّل 600MB في اختبار)
+# ملاحظة: نعطّل فحص مطابقة المدد لأننا نصطنع قائمة مبتورة عمداً
 original_segments = job._segments
-job._segments = lambda url: original_segments(url)[:12]
+job._segments = lambda url, require_end=False: original_segments(url)[:12]
+job._check_playlist_lengths = lambda *args, **kwargs: None
 
 final_path = job.download_item(episode)
 print("\n--- التحقق من الناتج ---")
